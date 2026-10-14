@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Copies missing album directories from the source
-# directory to the destination directory.
+# Copies missing album directories from the source directory to the
+# destination directory and displays a playlist diff.
 # Note: playlist folder excluded
 
 usage() {
