@@ -120,6 +120,7 @@ if [[ "${#missing_albums[@]}" -eq 0 ]]; then
     exit 1
 fi
 
+echo
 echo "${#missing_albums[@]} album(s) will be copied to $dest_base:"
 echo
 
