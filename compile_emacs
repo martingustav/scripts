@@ -1,0 +1,272 @@
+#!/bin/env bash
+
+# Downloads, compiles, and installs Emacs
+
+set -eou pipefail
+
+RED=$'\e[31m'
+GREEN=$'\e[32m'
+ENDCOLOR=$'\e[0m'
+BLUE=$'\e[34m'
+
+ftp_mirror="https://mirror.bahnhof.net/pub/gnu//emacs/"
+release_keys="$HOME/.config/emacs-release-keys"
+
+list_archives() {
+    curl -s $ftp_mirror | \
+	grep -E 'href="emacs-[0-9]{2}\.[0-9]+\.tar\.gz"' | \
+	sed -E 's/.*href="([^"]+)".*([0-9]{2}-[A-Za-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}).*/\2 \1/' | \
+	uniq | tac
+}
+
+echo "This script will compile and install Emacs on your system."
+
+echo "WARNING: Ensure you have the desired release keys saved in $release_keys before you proceed."
+echo
+
+if [[ ! -s $release_keys ]]; then
+    echo -e "ERROR: No release keys found. Get one from ${BLUE}https://lists.gnu.org/archive/html/info-gnu/${ENDCOLOR}"
+    echo "and put it in $release_keys with the below format:"
+    echo
+    echo "VERSION FULL_VERIFIED_FINGERPRINT_FOR_THIS_RELEASE"
+    echo
+    echo "E.g:"
+    echo
+    echo "31.1 8DC2487E51ABDD90B5C4753F0F56D0553B6D411B"
+    echo
+    echo "Exiting."
+    exit 1
+fi
+
+read -e -i "$HOME/src" -p "Enter directory to build in: " -r build_dir
+echo
+cd $build_dir
+
+# --- Get release archive -------------------------------
+read -p "Do you want to download an archive from ${BLUE}$ftp_mirror${ENDCOLOR} [y/N]: " -n 1 -r
+echo
+if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    # No: ask for path to release archive
+    read -e -p "Select release archive: " -r filename
+    sigfile=$filename.sig
+else
+    # Yes: produce a list of available archives from the Emacs FTP site
+    # sorted by newest first, selectable by entering it's number in the list
+    echo -e "Fetching file list from ${BLUE}$ftp_mirror${ENDCOLOR}..."
+    mapfile -t archives < <(list_archives)
+
+    if [ ${#archives[@]} -eq 0 ]; then
+	echo "No matching files found."
+	exit 1
+    fi
+
+    PS3="Select an Emacs version to download (or enter 0 to quit): "
+
+    select choice in "${archives[@]}"; do
+	if [ "$REPLY" = "0" ]; then
+	    echo "Exiting."
+	    break
+	elif [ -n "$choice" ]; then
+	    filename=$(echo "$choice" | awk '{print $NF}')
+	    url="$ftp_mirror$filename"
+	    sig_url="$ftp_mirror$sigfile"
+	    echo
+	    echo "You selected: ${GREEN}$filename${ENDCOLOR}"
+	    echo
+	    echo "Downloading: ${BLUE}$url${ENDCOLOR}"
+
+	    curl -L -O "$url"
+
+	    echo -e "Downloading signature file: ${BLUE}$sig_url${ENDCOLOR}"
+	    curl -L -O "$sig_url"
+	    break
+	else
+	    echo "Invalid selection. Please try again."
+	fi
+    done
+fi
+
+# --- Verify authenticity -------------------------------
+echo
+echo "Verifying tarball authenticity..."
+echo
+
+# Extract version from emacs-31.1.tar.gz
+version=${filename#emacs-}
+version=${version%.tar.gz}
+
+# Find the trusted fingerprint for this release.
+mapfile -t fingerprints < <(
+    awk -v version="$version" '
+	$1 == version && $2 !~ /^#/ { print toupper($2) }
+    ' "$release_keys"
+)
+
+if [[ ${#fingerprints[@]} -ne 1 ||
+      ! ${fingerprints[0]} =~ ^[[:xdigit:]]{40}$ ]]; then
+    echo "ERROR: Missing, duplicate, or invalid fingerprint for Emacs $version." >&2
+    exit 1
+fi
+
+EXPECTED_FINGERPRINT=${fingerprints[0]}
+
+# Import the trusted public key
+if ! gpg --keyserver keyserver.ubuntu.com \
+    --recv-keys "$EXPECTED_FINGERPRINT"; then
+    echo "ERROR: Could not retrieve the expected public key." >&2
+    exit 1
+fi
+
+# Verify the signature and capture GPG status records
+status_file=$(mktemp)
+trap 'rm -f "$status_file"' EXIT
+
+if ! gpg --status-fd 3 \
+    --verify "$sigfile" "$filename" \
+    3>"$status_file"; then
+    echo "ERROR: Signature verification failed." >&2
+    exit 1
+fi
+
+# Require a valid signature from the expected primary key
+if ! awk -v expected="${EXPECTED_FINGERPRINT^^}" '
+    $2 == "VALIDSIG" {
+	signing_fingerprint = toupper($3)
+	primary_fingerprint = toupper($NF)
+
+	if (signing_fingerprint == expected ||
+	    primary_fingerprint == expected) {
+	    found = 1
+	}
+    }
+    END { exit !found }
+' "$status_file"; then
+    echo "ERROR: Signature is valid, but the signing key does not match the trusted fingerprint." >&2
+    exit 1
+fi
+
+echo
+echo "Archive signature and trusted primary-key fingerprint verified."
+echo
+
+# --- Unpack the archive --------------------------------
+echo "Unpacking the tarball..."
+echo
+
+tar xfz $filename
+echo "Done."
+echo
+
+# --- (Optional) Install build dependencies -------------
+read -p "Do you need to install build dependencies? [y/N]: " -n 1 -r
+echo
+
+if [[ $REPLY =~ ^[Yy]$ ]]; then
+    if [[ -f /etc/os-release ]]; then
+	. /etc/os-release
+
+	case "$ID" in
+	    debian|ubuntu)
+		sudo apt-get build-dep emacs
+		;;
+	    fedora)
+		sudo dnf install -y dnf-plugins-core &&
+		    sudo dnf builddep emacs
+		;;
+	    *)
+		echo "Unsupported distribution: $ID" >&2
+		exit 1
+		;;
+	esac
+    else
+	echo "Cannot identify the Linux distribution." >&2
+	exit 1
+    fi
+fi
+
+# --- Configure for the build ---------------------------
+dir=${filename%.tar.gz}
+cd "$dir" || exit 1
+
+config_flags=(
+    --with-native-compilation=aot
+    --with-tree-sitter
+    --with-gif
+    --with-png
+    --with-jpeg
+    --with-rsvg
+    --with-tiff
+    --with-mailutils
+    --with-pgtk
+)
+
+edit_config_flags() {
+    local tmpfile
+    tmpfile=$(mktemp) || return 1
+    trap 'rm -f "$tmpfile"' RETURN
+
+    printf '%s\n' "${config_flags[@]}" > "$tmpfile"
+
+    "${EDITOR:-vi}" "$tmpfile" || return 1
+
+    config_flags=()
+    while IFS= read -r line || [[ -n $line ]]; do
+	# Ignore blank lines and comments.
+	[[ $line =~ ^[[:space:]]*$ || $line =~ ^[[:space:]]*# ]] && continue
+	config_flags+=("$line")
+    done < "$tmpfile"
+}
+
+while true; do
+    echo
+    echo "Configure flags:"
+    printf '  %s\n' "${config_flags[@]}"
+    echo
+
+    read -r -p "[Enter] configure, [e] edit flags, [q] quit: " choice
+
+    case "$choice" in
+	e|E)
+	    edit_config_flags || {
+		echo "Failed to edit flags." >&2
+		exit 1
+	    }
+	    ;;
+	q|Q)
+	    echo "Configuration cancelled."
+	    exit 0
+	    ;;
+	"")
+	    break
+	    ;;
+	*)
+	    echo "Invalid choice."
+	    ;;
+    esac
+done
+
+./configure "${config_flags[@]}"
+
+# --- Compile and install -------------------------------
+echo
+echo "Compiling $dir..."
+echo
+
+make clean
+
+make -j$(nproc)
+
+echo "Check version: $(./src/emacs --version)"
+echo
+
+read -p "Proceed to install? [y/N]: " -n 1 -r
+echo
+
+if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    exit 1
+fi
+
+sudo make install
+
+echo
+echo "Done! Emacs $version is now installed."
