@@ -75,9 +75,7 @@ describing why (\"DONE\" or \"past event\")."
 	 (entry-deadline-time (and entry-deadline-raw (my/timestamp-end-time entry-deadline-raw)))
 	 (entry-marker (point-marker)))
     (let ((reason (cond
-		   ((and (string= "DONE" entry-todo-state)
-			 (or (not entry-scheduled-time) (my/is-time-older-than entry-scheduled-time 0))
-			 (or (not entry-deadline-time) (my/is-time-older-than entry-deadline-time 0)))
+		   ((string= "DONE" entry-todo-state)
 		    "DONE")
 		   ;; Only check for a bare past timestamp on entries with no
 		   ;; TODO state at all, i.e. plain calendar-style events.
