@@ -35,30 +35,45 @@ just because its start date has passed."
     (org-time-string-to-time timestamp-string)))
 
 (defun my/org-entry-has-past-plain-timestamp-p ()
-  "Non-nil if the entry at point contains a plain timestamp before today.
+  "Non-nil if the entry at point has an active plain timestamp before today.
 Looks at bare timestamps in the entry body (e.g. from the \"Calendar
-event\" capture template), not SCHEDULED/DEADLINE properties. If the
-timestamp is a range, only a range whose END has passed counts."
+event\" capture template), not SCHEDULED/DEADLINE properties.
+Only the entry's own body is searched (up to the next heading of any
+level), so timestamps in child entries -- e.g. a child's CLOSED line --
+don't count. Only active <...> timestamps count, since inactive [...]
+ones are log/CLOSED stamps, not events. If the timestamp is a range,
+only a range whose END has passed counts."
   (save-excursion
-    ;; Both args to org-end-of-subtree must be t here: this jumps to the
-    ;; start of the *next* heading (or end of buffer), which is always a
-    ;; safe position at-or-after everything in this entry. With the second
-    ;; arg left at its default, Org backs up over trailing blank lines,
-    ;; which can land `end' earlier than where forward-line puts point
-    ;; below, especially on short/empty entries, causing a
-    ;; "wrong side of point" search error.
-    (let ((end (save-excursion (org-end-of-subtree t t) (point))))
-      (org-back-to-heading t)
+    (org-back-to-heading t)
+    ;; `end' is the start of the next heading of any level (or end of
+    ;; buffer), so child entries are excluded from the search.
+    (let ((end (save-excursion (or (outline-next-heading) (goto-char (point-max))) (point))))
       (forward-line 1) ; skip past the heading line itself
-      (when (re-search-forward org-ts-regexp-both end t)
+      ;; Guard: on a heading at the very end of the buffer, point can
+      ;; end up past `end', which would be a "wrong side of point" error.
+      (when (and (<= (point) end)
+		 (re-search-forward org-ts-regexp end t))
 	(let* ((first-match (match-string 0))
 	       ;; Check whether a "--<timestamp>" immediately follows,
 	       ;; meaning this is a range, not a single date.
 	       (full-text
-		(if (looking-at (concat "--" org-ts-regexp-both))
+		(if (looking-at (concat "--" org-ts-regexp))
 		    (concat first-match (match-string 0))
 		  first-match)))
 	  (my/is-time-older-than (my/timestamp-end-time full-text) 0))))))
+
+(defun my/org-subtree-has-open-todo-p ()
+  "Non-nil if any descendant of the entry at point is an unfinished TODO."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-end-of-subtree t t) (point)))
+	  found)
+      (while (and (not found)
+		  (outline-next-heading)
+		  (< (point) end))
+	(when (org-entry-is-todo-p)
+	  (setq found t)))
+      found)))
 
 (defun my/get-stale-org-entry-with-reason ()
   "Examine the entry at point and return (REASON HEADING MARKER).
@@ -75,6 +90,8 @@ describing why (\"DONE\" or \"past event\")."
 	 (entry-deadline-time (and entry-deadline-raw (my/timestamp-end-time entry-deadline-raw)))
 	 (entry-marker (point-marker)))
     (let ((reason (cond
+		   ;; Never archive a subtree that still has open work in it.
+		   ((my/org-subtree-has-open-todo-p) nil)
 		   ((string= "DONE" entry-todo-state)
 		    "DONE")
 		   ;; Only check for a bare past timestamp on entries with no
