@@ -1,0 +1,5 @@
+#!/bin/bash
+
+wallpaper_dir=$HOME/Pictures/wallpapers/paintings
+
+swaybg -i "$(find $wallpaper_dir -type f | shuf -n 1)" -m fill
